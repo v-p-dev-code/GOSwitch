@@ -1,0 +1,497 @@
+diff --git a/.gitignore b/.gitignore
+index 95f7ea9..535efcd 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -7,4 +7,8 @@ packages/
+ xcuserdata
+ Resources/Frameworks/OpenSSL.framework
+ apps_nightly.json
+-Dependencies/OpenSSL.xcframework
+\ No newline at end of file
++Dependencies/OpenSSL.xcframework
++# GO Switch build intermediates
++build/
++__pycache__/
++*.pyc
+diff --git a/GOSwitch/README.md b/GOSwitch/README.md
+new file mode 100644
+index 0000000..27c1c7e
+--- /dev/null
++++ b/GOSwitch/README.md
+@@ -0,0 +1,45 @@
++# GO Switch — experimental LiveContainer modification
++
++Status: source prepared; iOS compilation and device operation require verification. This is not a game client and includes no game IPA, credentials, or authentication automation.
++
++## Source and license
++
++Based on https://github.com/LiveContainer/LiveContainer at commit `5e25b29094b47cce3112de078d5cf63ac363bb8d` (5 December 2026). Upstream license: GNU AGPL v3, retained in LICENSE. GO Switch modifications dated 10 December 2026 are under that license. Preserve all upstream/submodule notices, including litehook's MIT notice. The full corresponding source must accompany distributed builds. The CI artifact contains the patched source, dependencies, license and build instructions.
++
++## Changes
++
++- Dedicated GO Switch tab, app picker, searchable lazy profile list, favourites first, favourites-only filter.
++- Existing data folders appear automatically. Add creates a native LiveContainer folder with an unused per-app keychain group, capped at upstream's 128 containers per app. No fixed UI profile limit below that cap.
++- Rename changes only GO Switch display metadata. It never renames or moves a session folder.
++- Launch sends the upstream `livecontainer-launch` URL internally, selecting `bundle-name` and `container-folder-name`. Apps handles authentication, launch errors and delegates.
++- Hidden and locked apps remain in the original Apps interface. GO Switch does not unlock them.
++- Apps, Sources, Tweaks, Settings, extensions, bundle IDs, entitlement declarations and container engine are retained. Plain packaging follows upstream's non-SideStore layout.
++- No new networking, login automation, game instrumentation, credential access, VPN, location changes or security bypasses.
++
++## Build without a local Mac/Xcode installation
++
++The repository at https://github.com/v-p-dev-code/GOSwitch contains a pinned-source recipe: workflow + patch. GitHub checks out the public upstream commit with recursive submodules, applies the patch and archives the original LiveContainer scheme on the upstream Xcode runner. It builds only the plain AltStore Classic variant. No Apple signing secret or game IPA is required to compile an unsigned package.
++
++Open the repository's Actions tab, select **Build GO Switch**, then **Run workflow**. Pushes to main also trigger the build. Download **GO-Switch-build** from a successful run. It contains `GOSwitch.ipa`, `GOSwitch-source.zip`, `SHA256SUMS.txt`, and `verification.json`. An artifact ZIP itself is not the IPA: extract it first.
++
++The packaging check verifies ZIP integrity, expected plist identity, arm64 executable header, extensions and absence of bundled SideStore. It does not verify signing, installation, session correctness or game compatibility. `GOSwitch.ipa` is unsigned and needs AltStore to sign it before installation. GitHub account Actions availability, macOS minutes and permissions may limit cloud execution.
++
++For the complete source ZIP, initialize a Git repository before building (the upstream Xcode version script expects Git): `git init`, `git add .`, `git -c user.name=Builder -c user.email=builder@example.invalid commit -m Source`. Run the archive and packaging steps from the workflow. Bundled litehook source is already included; do not replace it with an unpinned version.
++
++## Preserve the existing installation
++
++Do not uninstall LiveContainer. First use upstream's backup/export facilities for app data and record your current LiveContainer version and signing identity. No procedure here exports or reads credentials, and app-data backups may not preserve keychain sessions.
++
++GO Switch retains `com.kdt.livecontainer`, URL schemes and app groups to make an in-place update possible. AltStore's actual signed app identifier and developer team must match the existing installation. This is an intended update path, not a tested preservation guarantee. A separately signed identity creates separate storage and cannot automatically see the old profiles. Do not overwrite your working setup unless you have a recoverable backup and can restore the original LiveContainer build. Sozo and other guests continue to use Apps; standalone ManicEMU remains separately installed.
++
++## First device checks
++
++1. Confirm the build succeeds and SHA256 checksums match the downloaded files.
++2. Keep extensions when signing with AltStore. Confirm the install is an update with the intended existing identity.
++3. Confirm existing apps/data folders remain visible before adding anything.
++4. Select Pokémon GO in GO Switch. Launch your first existing profile; verify the expected account visually in-game. Close the game completely, reopen GO Switch and repeat for the second profile. Login normally if prompted.
++5. Check add, rename, favourite, search, persistence after restarting, and normal launch of another guest through Apps. Add creates an empty session, not a logged-in account.
++6. Test switching with the game fully closed first. Switching while still running, Google login, iPhone 15 Pro compatibility of this modified build and long-term session persistence remain unverified.
++7. Test native locks/hidden apps, deep links, launch failure messages, refresh/signing and backup/restore before trusting the modification for daily use.
++
++The user's original two-PTC-session test was on stock LiveContainer. It is evidence for that setup only; it does not prove this modified build works. GO Switch cannot guarantee compatibility or account outcomes.
+diff --git a/GOSwitch/scripts/package.py b/GOSwitch/scripts/package.py
+new file mode 100644
+index 0000000..d6687f9
+--- /dev/null
++++ b/GOSwitch/scripts/package.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python3
++"""Package the Classic-only archive using upstream's plain IPA layout; validate structure."""
++import argparse
++import hashlib
++import json
++import pathlib
++import plistlib
++import shutil
++import struct
++import subprocess
++import zipfile
++
++
++def verify_ipa(path):
++    with zipfile.ZipFile(path) as ipa:
++        assert ipa.testzip() is None, 'Corrupt ZIP'
++        root = 'Payload/LiveContainer.app/'
++        info = plistlib.loads(ipa.read(root + 'Info.plist'))
++        assert info['CFBundleDisplayName'] == 'GO Switch'
++        assert info['CFBundleIdentifier'].startswith('com.kdt.livecontainer')
++        executable = ipa.read(root + info['CFBundleExecutable'])
++        assert len(executable) > 32 and struct.unpack('<I', executable[:4])[0] == 0xfeedfacf, 'Expected Mach-O 64-bit'
++        assert struct.unpack('<I', executable[4:8])[0] == 0x0100000c, 'Expected arm64'
++        assert any(n.startswith(root + 'PlugIns/') and n.endswith('.appex/Info.plist') for n in ipa.namelist()), 'Missing extensions'
++        assert not any('SideStoreApp.framework/' in n for n in ipa.namelist()), 'Unexpected bundled SideStore'
++        return info
++
++
++def main():
++    parser = argparse.ArgumentParser()
++    parser.add_argument('--archive', type=pathlib.Path, required=True)
++    parser.add_argument('--output', type=pathlib.Path, required=True)
++    args = parser.parse_args()
++    out = args.output.resolve()
++    out.mkdir(parents=True, exist_ok=True)
++    app = args.archive / 'Products/Applications/LiveContainer.app'
++    if not app.is_dir():
++        raise SystemExit('Xcode archive has no LiveContainer.app')
++    stage = out / 'staging/Payload/LiveContainer.app'
++    shutil.copytree(app, stage, symlinks=True, dirs_exist_ok=True)
++    # Same omission as the plain LiveContainer IPA in upstream build_github.sh.
++    support = stage / 'Frameworks/SideStoreSupport.framework'
++    if support.exists():
++        shutil.rmtree(support)
++    subprocess.run(['/usr/libexec/PlistBuddy', '-c', 'Set :CFBundleDisplayName GO Switch', str(stage / 'Info.plist')], check=True)
++    ipa_path = out / 'GOSwitch.ipa'
++    subprocess.run(['/usr/bin/ditto', '-c', '-k', '--keepParent', '--norsrc', 'Payload', str(ipa_path)], cwd=stage.parents[1], check=True)
++    info = verify_ipa(ipa_path)
++    source_path = out / 'GOSwitch-source.zip'
++    files = subprocess.check_output(['git', 'ls-files', '--recurse-submodules', '-z']).decode().split('\0')
++    with zipfile.ZipFile(source_path, 'w', zipfile.ZIP_DEFLATED) as bundle:
++        for name in files:
++            if name and pathlib.Path(name).is_file():
++                bundle.write(name, 'GOSwitch-source/' + name)
++    report = {'upstream': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
++              'bundleIdentifier': info['CFBundleIdentifier'], 'architecture': 'arm64',
++              'zipAndLayoutVerified': True, 'signing': 'unsigned, requires AltStore signing',
++              'deviceCompatibilityTested': False}
++    (out / 'verification.json').write_text(json.dumps(report, indent=2) + '\n')
++    (out / 'SHA256SUMS.txt').write_text(''.join(hashlib.sha256(p.read_bytes()).hexdigest() + '  ' + p.name + '\n' for p in (ipa_path, source_path)))
++    print(json.dumps(report, indent=2))
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/GOSwitch/scripts/test.sh b/GOSwitch/scripts/test.sh
+new file mode 100755
+index 0000000..27ad71d
+--- /dev/null
++++ b/GOSwitch/scripts/test.sh
+@@ -0,0 +1,6 @@
++#!/bin/bash
++set -euo pipefail
++mkdir -p build
++swiftc LiveContainerSwiftUI/Models/GOProfileLabels.swift GOSwitch/tests/ProfileLabelsTests.swift -o build/profile-tests
++build/profile-tests
++python3 -m py_compile GOSwitch/scripts/package.py
+diff --git a/GOSwitch/tests/ProfileLabelsTests.swift b/GOSwitch/tests/ProfileLabelsTests.swift
+new file mode 100644
+index 0000000..f05b993
+--- /dev/null
++++ b/GOSwitch/tests/ProfileLabelsTests.swift
+@@ -0,0 +1,25 @@
++import Foundation
++
++@main struct ProfileLabelsTests {
++    static func main() throws {
++        let a = GOProfileLabels.key(app: "app", folder: "one")
++        let b = GOProfileLabels.key(app: "app", folder: "two")
++        precondition(a != b)
++        precondition(GOProfileLabels.key(app: "a", folder: "bc") != GOProfileLabels.key(app: "ab", folder: "c"))
++        precondition(GOProfileLabels.key(app: "é", folder: "x") != GOProfileLabels.key(app: "e", folder: "́x"))
++        var labels = GOProfileLabels()
++        labels.names[a] = "Trainer 🌟"
++        labels.favourites.insert(b)
++        let restored = try JSONDecoder().decode(GOProfileLabels.self, from: JSONEncoder().encode(labels))
++        precondition(restored.names[a] == "Trainer 🌟")
++        precondition(restored.names[b] == nil)
++        precondition(restored.favourites == [b])
++        var url = URLComponents()
++        url.scheme = "livecontainer"; url.host = "livecontainer-launch"
++        let folder = "Profile & One/🧭"
++        url.queryItems = [URLQueryItem(name: "bundle-name", value: "Game & Test.app"), URLQueryItem(name: "container-folder-name", value: folder)]
++        let decoded = URLComponents(url: url.url!, resolvingAgainstBaseURL: false)!
++        precondition(decoded.queryItems?.last?.value == folder)
++        print("PASS: stable identities, Unicode labels, favourites persistence, URL escaping")
++    }
++}
+diff --git a/LiveContainer.xcodeproj/project.pbxproj b/LiveContainer.xcodeproj/project.pbxproj
+index 0dba96d..c8752e0 100644
+--- a/LiveContainer.xcodeproj/project.pbxproj
++++ b/LiveContainer.xcodeproj/project.pbxproj
+@@ -1451,7 +1451,7 @@
+ 				);
+ 				GENERATE_INFOPLIST_FILE = NO;
+ 				INFOPLIST_FILE = LiveContainer/Info.plist;
+-				INFOPLIST_KEY_CFBundleDisplayName = LiveContainer;
++				INFOPLIST_KEY_CFBundleDisplayName = "GO Switch";
+ 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+ 				INFOPLIST_KEY_UILaunchStoryboardName = LaunchScreen;
+ 				INFOPLIST_KEY_UIMainStoryboardFile = Main;
+@@ -1498,7 +1498,7 @@
+ 				);
+ 				GENERATE_INFOPLIST_FILE = NO;
+ 				INFOPLIST_FILE = LiveContainer/Info.plist;
+-				INFOPLIST_KEY_CFBundleDisplayName = LiveContainer;
++				INFOPLIST_KEY_CFBundleDisplayName = "GO Switch";
+ 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+ 				INFOPLIST_KEY_UILaunchStoryboardName = LaunchScreen;
+ 				INFOPLIST_KEY_UIMainStoryboardFile = Main;
+diff --git a/LiveContainerSwiftUI/Models/GOProfileLabels.swift b/LiveContainerSwiftUI/Models/GOProfileLabels.swift
+new file mode 100644
+index 0000000..646dfe1
+--- /dev/null
++++ b/LiveContainerSwiftUI/Models/GOProfileLabels.swift
+@@ -0,0 +1,12 @@
++// GO Switch modification, 10 December 2026. AGPL-3.0.
++import Foundation
++
++struct GOProfileLabels: Codable {
++    var names: [String: String] = [:]
++    var favourites: Set<String> = []
++
++    static func key(app: String, folder: String) -> String {
++        // Length prefix avoids collisions between app and folder identifiers.
++        "\(app.utf8.count):\(app)\(folder)"
++    }
++}
+diff --git a/LiveContainerSwiftUI/Utilities/Shared.swift b/LiveContainerSwiftUI/Utilities/Shared.swift
+index ae43c75..1325781 100644
+--- a/LiveContainerSwiftUI/Utilities/Shared.swift
++++ b/LiveContainerSwiftUI/Utilities/Shared.swift
+@@ -53,7 +53,7 @@ struct LCPath {
+ }
+ 
+ class SharedModel: ObservableObject {
+-    @Published var selectedTab: LCTabIdentifier = .apps
++    @Published var selectedTab: LCTabIdentifier = .goProfiles
+     @Published var deepLink: URL?
+     
+     @Published var isHiddenAppUnlocked = false
+@@ -305,6 +305,7 @@ extension NSNotification {
+ }
+ 
+ public enum LCTabIdentifier: Hashable {
++    case goProfiles
+     case sources
+     case apps
+     case tweaks
+diff --git a/LiveContainerSwiftUI/Views/GOSwitch/GOProfilesView.swift b/LiveContainerSwiftUI/Views/GOSwitch/GOProfilesView.swift
+new file mode 100644
+index 0000000..48e0abd
+--- /dev/null
++++ b/LiveContainerSwiftUI/Views/GOSwitch/GOProfilesView.swift
+@@ -0,0 +1,236 @@
++// GO Switch modification, 10 December 2026. Licensed under AGPL-3.0.
++import SwiftUI
++
++struct GOProfilesView: View {
++    @EnvironmentObject private var sharedModel: SharedModel
++    @State private var selectedApp = ""
++
++    // Hidden and locked apps stay behind the original Apps interface and its authentication.
++    private var availableApps: [LCAppModel] {
++        sharedModel.apps.filter { !$0.uiIsHidden && !$0.uiIsLocked && !$0.uiIs32bit }
++            .sorted { $0.appInfo.displayName().localizedStandardCompare($1.appInfo.displayName()) == .orderedAscending }
++    }
++
++    var body: some View {
++        NavigationView {
++            VStack(spacing: 0) {
++                if !availableApps.isEmpty {
++                    Picker("Game", selection: $selectedApp) {
++                        Text("Choose an app").tag("")
++                        ForEach(availableApps, id: \.appInfo.relativeBundlePath) { app in
++                            Text(app.appInfo.displayName()).tag(app.appInfo.relativeBundlePath)
++                        }
++                    }
++                    .padding(.horizontal)
++                }
++                if let app = availableApps.first(where: { $0.appInfo.relativeBundlePath == selectedApp }) {
++                    GOAppProfilesView(model: app).id(selectedApp)
++                } else {
++                    VStack(spacing: 16) {
++                        Image(systemName: "person.crop.rectangle.stack.fill").font(.largeTitle).foregroundColor(.accentColor)
++                        Text("Your profiles, together").font(.title2.bold())
++                        Text("Choose Pokémon GO above. Existing data folders appear automatically. Install and manage apps in the Apps tab.")
++                            .foregroundColor(.secondary).multilineTextAlignment(.center)
++                        Text("Hidden and locked apps remain in Apps.").font(.footnote).foregroundColor(.secondary)
++                        Button("Open Apps") { sharedModel.selectedTab = .apps }
++                    }.padding()
++                    Spacer()
++                }
++            }
++            .navigationTitle("GO Switch")
++            .onAppear { selectGameIfAvailable() }
++            .onChange(of: sharedModel.apps.count) { _ in selectGameIfAvailable() }
++        }.navigationViewStyle(.stack)
++    }
++
++    private func selectGameIfAvailable() {
++        guard selectedApp.isEmpty else { return }
++        selectedApp = availableApps.first(where: {
++            $0.appInfo.bundleIdentifier()?.lowercased() == "com.nianticlabs.pokemongo"
++        })?.appInfo.relativeBundlePath ?? ""
++    }
++}
++
++struct GOAppProfilesView: View {
++    @ObservedObject var model: LCAppModel
++    @EnvironmentObject private var sharedModel: SharedModel
++    @AppStorage("GOSwitch.ProfileLabels.v1") private var storedLabels = ""
++    @State private var search = ""
++    @State private var favouritesOnly = false
++    @State private var editorShown = false
++    @State private var editingFolder: String?
++    @State private var draftName = ""
++    @State private var errorMessage: String?
++
++    private var labels: GOProfileLabels {
++        guard let data = storedLabels.data(using: .utf8),
++              let result = try? JSONDecoder().decode(GOProfileLabels.self, from: data) else { return GOProfileLabels() }
++        return result
++    }
++    private func key(_ container: LCContainer) -> String {
++        GOProfileLabels.key(app: model.appInfo.relativeBundlePath, folder: container.folderName)
++    }
++    private func name(_ container: LCContainer) -> String { labels.names[key(container)] ?? container.name }
++    private func isFavourite(_ container: LCContainer) -> Bool { labels.favourites.contains(key(container)) }
++    private var profiles: [LCContainer] {
++        model.uiContainers.filter {
++            (!favouritesOnly || isFavourite($0)) && (search.isEmpty || name($0).localizedCaseInsensitiveContains(search))
++        }.sorted {
++            if isFavourite($0) != isFavourite($1) { return isFavourite($0) }
++            let result = name($0).localizedStandardCompare(name($1))
++            return result == .orderedSame ? $0.folderName < $1.folderName : result == .orderedAscending
++        }
++    }
++
++    var body: some View {
++        List {
++            Section {
++                Toggle("Favourites only", isOn: $favouritesOnly)
++                Text("\(model.uiContainers.count) profiles · \(model.appInfo.displayName())")
++                    .font(.footnote).foregroundColor(.secondary)
++            }
++            Section {
++                ForEach(profiles, id: \.folderName) { container in
++                    HStack {
++                        Button { launch(container) } label: {
++                            HStack(spacing: 12) {
++                                Image(systemName: "person.crop.circle.fill").font(.title2)
++                                VStack(alignment: .leading) {
++                                    Text(name(container)).font(.headline)
++                                    Text("Launch profile").font(.caption).foregroundColor(.secondary)
++                                }
++                                Spacer()
++                                Image(systemName: "play.fill")
++                            }.padding(.vertical, 6).contentShape(Rectangle())
++                        }.buttonStyle(.plain)
++                        Button { toggleFavourite(container) } label: {
++                            Image(systemName: isFavourite(container) ? "star.fill" : "star")
++                                .foregroundColor(isFavourite(container) ? .yellow : .secondary)
++                        }
++                        .buttonStyle(.borderless)
++                        .accessibilityLabel(isFavourite(container) ? "Remove favourite" : "Favourite profile")
++                    }
++                    .contextMenu {
++                        Button("Rename display label") {
++                            editingFolder = container.folderName
++                            draftName = name(container)
++                            editorShown = true
++                        }
++                        Button(isFavourite(container) ? "Remove favourite" : "Favourite") { toggleFavourite(container) }
++                    }
++                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
++                        Button("Rename") {
++                            editingFolder = container.folderName
++                            draftName = name(container)
++                            editorShown = true
++                        }.tint(.blue)
++                    }
++                }
++                if profiles.isEmpty {
++                    Text(model.uiContainers.isEmpty ? "Add your first profile, then sign in normally in the game." : "No matching profiles.")
++                        .foregroundColor(.secondary)
++                }
++            } footer: {
++                Text("Each profile uses an existing LiveContainer data folder. If a game is still running, close it before switching. Login happens in the game.")
++            }
++            Section {
++                Button { editingFolder = nil; draftName = ""; editorShown = true } label: {
++                    Label("Add profile", systemImage: "plus.circle.fill")
++                }.disabled(sharedModel.multiLCStatus == 2 || model.isAppRunning)
++                NavigationLink("App and container settings") { LCAppSettingsView(model: model) }
++            }
++            Section {
++                Text("GO Switch is a modified LiveContainer, licensed under AGPL-3.0. Source and build instructions accompany this build. No affiliation with Niantic or The Pokémon Company.")
++                    .font(.footnote).foregroundColor(.secondary)
++            }
++        }
++        .searchable(text: $search, prompt: "Search profiles")
++        .sheet(isPresented: $editorShown) {
++            NavigationView {
++                Form {
++                    TextField("Profile name", text: $draftName)
++                    Text(editingFolder == nil ? "Creates a new empty data folder. Sign in normally after launching it." : "Changes the GO Switch label. Your data folder and saved session stay in place.")
++                        .font(.footnote).foregroundColor(.secondary)
++                }
++                .navigationTitle(editingFolder == nil ? "Add profile" : "Rename profile")
++                .toolbar {
++                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { editorShown = false } }
++                    ToolbarItem(placement: .confirmationAction) {
++                        Button("Save") { saveProfile() }
++                            .disabled(draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
++                    }
++                }
++            }.navigationViewStyle(.stack)
++        }
++        .alert("GO Switch", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
++            Button("OK") { errorMessage = nil }
++        } message: { Text(errorMessage ?? "") }
++    }
++
++    private func persist(_ value: GOProfileLabels) {
++        if let data = try? JSONEncoder().encode(value), let string = String(data: data, encoding: .utf8) { storedLabels = string }
++    }
++    private func toggleFavourite(_ container: LCContainer) {
++        var updated = labels
++        if !updated.favourites.insert(key(container)).inserted { updated.favourites.remove(key(container)) }
++        persist(updated)
++    }
++    private func saveProfile() {
++        let title = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
++        guard !title.isEmpty, !model.uiIsLocked, !model.uiIsHidden else { return }
++        if let folder = editingFolder {
++            guard let container = model.uiContainers.first(where: { $0.folderName == folder }) else {
++                editorShown = false; errorMessage = "This profile was removed. Reopen the list."; return
++            }
++            var updated = labels
++            updated.names[key(container)] = title
++            persist(updated)
++        } else {
++            do { try addContainer(named: title) }
++            catch { editorShown = false; errorMessage = error.localizedDescription; return }
++        }
++        editorShown = false
++    }
++    private func addContainer(named title: String) throws {
++        guard sharedModel.multiLCStatus != 2, !model.isAppRunning,
++              let bundleID = model.appInfo.bundleIdentifier() else {
++            throw NSError(domain: "GOSwitch", code: 1, userInfo: [NSLocalizedDescriptionKey: "Close the game and use the primary LiveContainer to add a profile."])
++        }
++        let usedGroups = Set(model.uiContainers.map(\.keychainGroupId))
++        guard let group = (0..<SharedModel.keychainAccessGroupCount).first(where: { !usedGroups.contains($0) }),
++              model.uiContainers.count < SharedModel.keychainAccessGroupCount else {
++            throw NSError(domain: "GOSwitch", code: 2, userInfo: [NSLocalizedDescriptionKey: "LiveContainer's container limit has been reached."])
++        }
++        let folder = UUID().uuidString
++        let container = LCContainer(folderName: folder, name: title, isShared: model.uiIsShared)
++        let fm = FileManager.default
++        try fm.createDirectory(at: container.containerURL, withIntermediateDirectories: false)
++        container.makeLCContainerInfoPlist(appIdentifier: bundleID, keychainGroupId: group)
++        guard fm.fileExists(atPath: container.containerURL.appendingPathComponent("LCContainerInfo.plist").path) else {
++            try? fm.removeItem(at: container.containerURL)
++            throw NSError(domain: "GOSwitch", code: 3, userInfo: [NSLocalizedDescriptionKey: "Could not save the profile. Check available storage."])
++        }
++        model.uiContainers.append(container)
++        if model.uiSelectedContainer == nil { model.uiSelectedContainer = container }
++        if model.uiDefaultDataFolder == nil {
++            model.uiDefaultDataFolder = folder
++            model.appInfo.dataUUID = folder
++        }
++        model.appInfo.containers = model.uiContainers
++        sharedModel.appDataFolderNames.append(folder)
++    }
++    private func launch(_ container: LCContainer) {
++        guard model.uiContainers.contains(where: { $0 === container }) else { return }
++        // Use the upstream URL handler: it authenticates locked apps and retains launch delegates.
++        var url = URLComponents()
++        url.scheme = "livecontainer"
++        url.host = "livecontainer-launch"
++        url.queryItems = [
++            URLQueryItem(name: "bundle-name", value: model.appInfo.relativeBundlePath),
++            URLQueryItem(name: "container-folder-name", value: container.folderName)
++        ]
++        guard let launchURL = url.url else { return }
++        sharedModel.selectedTab = .apps
++        sharedModel.deepLink = launchURL
++    }
++}
+diff --git a/LiveContainerSwiftUI/Views/LCTabView.swift b/LiveContainerSwiftUI/Views/LCTabView.swift
+index af4c70e..7124d8e 100644
+--- a/LiveContainerSwiftUI/Views/LCTabView.swift
++++ b/LiveContainerSwiftUI/Views/LCTabView.swift
+@@ -23,6 +23,9 @@ struct LCTabView: View {
+     
+     var body: some View {
+         TabView(selection: $sharedModel.selectedTab) {
++            GOProfilesView()
++                .tabItem { Label("GO Switch", systemImage: "person.crop.rectangle.stack") }
++                .tag(LCTabIdentifier.goProfiles)
+             if DataManager.shared.model.multiLCStatus != 2 {
+                 LCSourcesView()
+                     .tabItem {
