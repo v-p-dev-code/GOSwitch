@@ -1,0 +1,71 @@
+name: Build GO Switch (macOS fallback)
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: goswitch-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Checkout GO Switch recipe
+        uses: actions/checkout@v6
+      - name: Checkout pinned LiveContainer source
+        uses: actions/checkout@v6
+        with:
+          repository: LiveContainer/LiveContainer
+          ref: 5e25b29094b47cce3112de078d5cf63ac363bb8d
+          submodules: recursive
+          path: engine
+          persist-credentials: false
+      - name: Select upstream Xcode version
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.6'
+      - name: Apply GO Switch changes
+        working-directory: engine
+        run: |
+          git apply --check ../patches/go-switch.patch
+          git apply ../patches/go-switch.patch
+          git add .
+          git diff --cached --check
+          git submodule status --recursive
+      - name: Check profile metadata behaviour
+        working-directory: engine
+        run: bash GOSwitch/scripts/test.sh
+      - name: Archive unsigned arm64 app
+        working-directory: engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild archive -project LiveContainer.xcodeproj -scheme LiveContainer \
+            -archivePath "$PWD/build/GOSwitch.xcarchive" -sdk iphoneos -arch arm64 \
+            -configuration Release CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" | tee build/xcodebuild.log
+      - name: Package and verify plain Classic IPA
+        working-directory: engine
+        run: |
+          python3 GOSwitch/scripts/package.py --archive build/GOSwitch.xcarchive --output build/deliverables
+          cp ../.github/workflows/build.yml build/deliverables/build-workflow.yml
+          cp ../patches/go-switch.patch build/deliverables/go-switch.patch
+          printf '%s\n' "$GITHUB_SHA" > build/deliverables/recipe-commit.txt
+      - name: Upload IPA, corresponding source and checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: GO-Switch-build
+          path: engine/build/deliverables/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: GO-Switch-build-log
+          path: engine/build/xcodebuild.log
+          if-no-files-found: ignore
