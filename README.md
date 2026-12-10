@@ -24,7 +24,7 @@ Open the repository's Actions tab, select **Build GO Switch**, then **Run workfl
 
 The packaging check verifies ZIP integrity, expected plist identity, arm64 executable header, extensions and absence of bundled SideStore. It does not verify signing, installation, session correctness or game compatibility. `GOSwitch.ipa` is unsigned and needs AltStore to sign it before installation. GitHub account Actions availability, macOS minutes and permissions may limit cloud execution.
 
-For the complete source ZIP, initialize a Git repository before building (the upstream Xcode version script expects Git): `git init`, `git add .`, `git -c user.name=Builder -c user.email=builder@example.invalid commit -m Source`. Run the archive and packaging steps from the workflow. Bundled litehook source is already included; do not replace it with an unpinned version.
+For the complete source ZIP, initialize a Git repository before building (the upstream Xcode version script expects Git): `git init`, `git add .`, `git -c user.name=Builder -c user.email=builder@example.invalid commit -m Source`. From the source root, run `bash GOSwitch/scripts/build.sh`. Bundled litehook source is already included; do not replace it with an unpinned version.
 
 ## Preserve the existing installation
 
