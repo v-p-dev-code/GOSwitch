@@ -15,13 +15,13 @@ index 95f7ea9..535efcd 100644
 +*.pyc
 diff --git a/GOSwitch/README.md b/GOSwitch/README.md
 new file mode 100644
-index 0000000..6aeb2df
+index 0000000..54117aa
 --- /dev/null
 +++ b/GOSwitch/README.md
 @@ -0,0 +1,45 @@
 +# GO Switch — experimental LiveContainer modification
 +
-+Status: source prepared; iOS compilation and device operation require verification. This is not a game client and includes no game IPA, credentials, or authentication automation.
++Status: experimental; see GitHub Actions for compilation results. Installation and device operation require verification. This is not a game client and includes no game IPA, credentials, or authentication automation.
 +
 +## Source and license
 +
@@ -304,7 +304,7 @@ index ae43c75..1325781 100644
      case tweaks
 diff --git a/LiveContainerSwiftUI/Views/GOSwitch/GOProfilesView.swift b/LiveContainerSwiftUI/Views/GOSwitch/GOProfilesView.swift
 new file mode 100644
-index 0000000..48e0abd
+index 0000000..13badc1
 --- /dev/null
 +++ b/LiveContainerSwiftUI/Views/GOSwitch/GOProfilesView.swift
 @@ -0,0 +1,236 @@
@@ -327,8 +327,8 @@ index 0000000..48e0abd
 +                if !availableApps.isEmpty {
 +                    Picker("Game", selection: $selectedApp) {
 +                        Text("Choose an app").tag("")
-+                        ForEach(availableApps, id: \.appInfo.relativeBundlePath) { app in
-+                            Text(app.appInfo.displayName()).tag(app.appInfo.relativeBundlePath)
++                        ForEach(availableApps, id: \.self) { app in
++                            Text(app.appInfo.displayName()).tag(app.appInfo.relativeBundlePath ?? "")
 +                        }
 +                    }
 +                    .padding(.horizontal)
@@ -396,7 +396,7 @@ index 0000000..48e0abd
 +        List {
 +            Section {
 +                Toggle("Favourites only", isOn: $favouritesOnly)
-+                Text("\(model.uiContainers.count) profiles · \(model.appInfo.displayName())")
++                Text("\(model.uiContainers.count) profiles · \(model.appInfo.displayName() ?? "App")")
 +                    .font(.footnote).foregroundColor(.secondary)
 +            }
 +            Section {

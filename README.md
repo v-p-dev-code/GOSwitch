@@ -1,6 +1,6 @@
 # GO Switch — experimental LiveContainer modification
 
-Status: source prepared; iOS compilation and device operation require verification. This is not a game client and includes no game IPA, credentials, or authentication automation.
+Status: experimental; see GitHub Actions for compilation results. Installation and device operation require verification. This is not a game client and includes no game IPA, credentials, or authentication automation.
 
 ## Source and license
 
