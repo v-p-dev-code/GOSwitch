@@ -1,7 +1,5 @@
 name: Build GO Switch (macOS fallback)
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
